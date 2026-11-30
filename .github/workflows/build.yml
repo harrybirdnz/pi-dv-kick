@@ -1,0 +1,17 @@
+name: build-dvkick
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libdrm
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libdrm-dev
+      - name: Build
+        run: gcc -O2 -fPIC -shared -o dvkick.so dvkick.c -ldrm -ldl -lpthread && ls -la dvkick.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dvkick
+          path: dvkick.so
