@@ -139,6 +139,68 @@ static void on_sigusr2(int sig)
   atomic_store(&g_signal_kick, 1);
 }
 
+static int g_plane_ids[16];
+static uint32_t g_plane_fb_props[16];
+static int g_nplanes;
+
+static void cache_plane_props(int fd)
+{
+  drmModeRes *res = drmModeGetResources(fd);
+  if (!res)
+    return;
+  g_nplanes = 0;
+  for (int i = 0; i < res->count_planes && g_nplanes < 16; i++)
+  {
+    uint32_t pid = res->planes[i];
+    drmModePlaneRes *pr = drmModeGetPlaneResources(fd, pid);
+    if (!pr)
+      continue;
+    uint32_t fbprop = 0;
+    for (uint32_t k = 0; k < pr->count_props; k++)
+    {
+      drmModePropertyRes *p = drmModeGetProperty(fd, pr->props[k]);
+      if (p)
+      {
+        if (!strcmp(p->name, "FB_ID"))
+          fbprop = p->prop_id;
+        drmModeFreeProperty(p);
+      }
+    }
+    drmModeFreePlaneResources(pr);
+    g_plane_ids[g_nplanes] = pid;
+    g_plane_fb_props[g_nplanes] = fbprop;
+    g_nplanes++;
+  }
+  drmModeFreeResources(res);
+}
+
+static void log_commit(int fd, drmModeAtomicReqPtr req, uint32_t flags, int ret)
+{
+  if (access("/tmp/dvkick.trace", F_OK) != 0)
+    return;
+  uint32_t cur = drmModeAtomicGetCursor(req);
+  drmModeAtomicSetCursor(req, 0);
+  int n = 0;
+  for (;;)
+  {
+    uint32_t obj, prop;
+    uint64_t val;
+    if (drmModeAtomicGetPointer(req, &obj, &prop, &val) < 0)
+      break;
+    for (int i = 0; i < g_nplanes; i++)
+    {
+      if (obj == g_plane_ids[i] && prop == g_plane_fb_props[i] && g_plane_fb_props[i])
+      {
+        lg("plane %d FB -> %llu (flags %#x ret %d)", i, (unsigned long long)val, flags, ret);
+        break;
+      }
+    }
+    if (++n > 48)
+      break;
+  }
+  drmModeAtomicSetCursor(req, cur);
+}
+
 static void *watchdog(void *unused)
 {
   (void)unused;
@@ -216,6 +278,8 @@ int drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req, uint32_t flags, void *u
     pthread_create(&t, NULL, watchdog, NULL);
     pthread_detach(t);
     lg("shim loaded");
+    cache_plane_props(open("/dev/dri/card1", O_RDWR | O_CLOEXEC));
+    lg("planes: %d", g_nplanes);
   }
 
   int blocking = !(flags & DRM_MODE_ATOMIC_NONBLOCK);
@@ -227,6 +291,8 @@ int drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req, uint32_t flags, void *u
   int ret = real_commit(fd, req, flags, user_data);
   if (blocking)
     atomic_store(&g_inflight_fd, -1);
+
+  log_commit(fd, req, flags, ret);
 
   /* A modeset outside the first seconds of playback is the DV tunnel's
    * flush staging: arm the kick. */
