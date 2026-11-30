@@ -10,6 +10,7 @@
 #include <pthread.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
@@ -38,6 +39,7 @@ static atomic_int g_inflight_since = 0;
 static atomic_int g_kicked_once = 0;
 static atomic_int g_kick_pending = 0;      /* kick requested by the flush heuristic */
 static atomic_int g_last_kick = 0;         /* time of last kick */
+static atomic_int g_signal_kick = 0;       /* kick requested via SIGUSR2 */
 
 static uint32_t find_prop(int fd, uint32_t obj_id, uint32_t obj_type, const char *name)
 {
@@ -131,6 +133,12 @@ static void kick(int fd)
   drmModeFreeResources(res);
 }
 
+static void on_sigusr2(int sig)
+{
+  (void)sig;
+  atomic_store(&g_signal_kick, 1);
+}
+
 static void *watchdog(void *unused)
 {
   (void)unused;
@@ -138,6 +146,22 @@ static void *watchdog(void *unused)
   {
     sleep(1);
     int now = (int)time(NULL);
+
+    /* trigger 3: manual kick via SIGUSR2 (validation) */
+    if (atomic_exchange(&g_signal_kick, 0))
+    {
+      int fd = atomic_load(&g_inflight_fd);
+      int kickfd = fd >= 0 ? fd : open("/dev/dri/card1", O_RDWR | O_CLOEXEC);
+      if (fd >= 0 || kickfd >= 0)
+      {
+        atomic_store(&g_last_kick, now);
+        lg("signal kick");
+        kick(kickfd);
+        if (fd < 0 && kickfd >= 0)
+          close(kickfd);
+      }
+      continue;
+    }
 
     /* trigger 2: a kick scheduled shortly after an ALLOW_MODESET commit
      * (the DV tunnel re-Configure stages one at every flush) */
@@ -185,6 +209,9 @@ int drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req, uint32_t flags, void *u
     real_commit = (commit_fn)dlsym(RTLD_NEXT, "drmModeAtomicCommit");
     if (!real_commit)
       return -ENOSYS;
+    struct sigaction sa = {.sa_handler = on_sigusr2};
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGUSR2, &sa, NULL);
     pthread_t t;
     pthread_create(&t, NULL, watchdog, NULL);
     pthread_detach(t);
