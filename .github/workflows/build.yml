@@ -8,9 +8,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install libdrm
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libdrm-dev
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libdrm-dev libdrm2
       - name: Build
-        run: gcc -O2 -fPIC -shared -o dvkick.so dvkick.c -ldrm -ldl -lpthread && ls -la dvkick.so
+        run: gcc -O2 -fPIC -shared -o dvkick.so dvkick.c $(pkg-config --cflags libdrm) -ldrm -ldl -lpthread && ls -la dvkick.so
       - uses: actions/upload-artifact@v4
         with:
           name: dvkick
